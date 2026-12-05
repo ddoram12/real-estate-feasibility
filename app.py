@@ -1,0 +1,363 @@
+import html
+import re
+import streamlit as st
+from template_engine import ExcelTemplateEngine, DEFAULT_TEMPLATE_INPUTS
+
+
+st.set_page_config(
+    page_title="정밀 사업수지 시뮬레이션 | Excel Template Injection",
+    page_icon="🏢",
+    layout="wide",
+)
+
+# 네이비/다크 B2B 커스텀 스타일 + 예쁜 보고서 표 CSS
+st.markdown(
+    """
+    <style>
+    .stApp {
+        background-color: #0B1120;
+        color: #F1F5F9;
+    }
+    section[data-testid="stSidebar"] {
+        background-color: #0F172A;
+        border-right: 1px solid #1E293B;
+    }
+    .hero-box {
+        background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%);
+        border: 1px solid #3B82F6;
+        border-radius: 12px;
+        padding: 20px 24px;
+        margin-bottom: 18px;
+    }
+    .hero-title {
+        font-size: 1.55rem;
+        font-weight: 700;
+        color: #FFFFFF;
+        margin-bottom: 6px;
+    }
+    .hero-sub {
+        font-size: 0.92rem;
+        color: #CBD5E1;
+    }
+    div[data-testid="stDownloadButton"] > button {
+        height: 56px;
+        font-size: 1.08rem;
+        font-weight: 700;
+        border-radius: 10px;
+        background: linear-gradient(90deg, #2563EB 0%, #1D4ED8 100%);
+        color: #FFFFFF;
+        border: 1px solid #60A5FA;
+    }
+    div[data-testid="stDownloadButton"] > button:hover {
+        background: linear-gradient(90deg, #3B82F6 0%, #2563EB 100%);
+        border-color: #93C5FD;
+    }
+
+    /* 예쁜 엑셀 보고서 테이블 스타일 */
+    .excel-table-wrap {
+        max-height: 600px;
+        overflow-x: auto;
+        overflow-y: auto;
+        border: 1px solid #1E293B;
+        border-radius: 10px;
+        background-color: #0F172A;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+    }
+    .excel-table {
+        width: max-content;
+        min-width: 100%;
+        border-collapse: collapse;
+        font-size: 0.86rem;
+        line-height: 1.45;
+        font-variant-numeric: tabular-nums;
+    }
+    .excel-table td {
+        padding: 8px 14px;
+        border-bottom: 1px solid #1E293B;
+        border-right: 1px solid #162032;
+        white-space: nowrap;
+        color: #E2E8F0;
+    }
+    .excel-table tr:hover td {
+        background-color: rgba(59, 130, 246, 0.12) !important;
+    }
+    .excel-table td.num {
+        text-align: right;
+        font-family: "Consolas", "Pretendard", monospace;
+        color: #F8FAFC;
+    }
+    .excel-table td.txt {
+        text-align: left;
+    }
+    /* 행 유형별 하이라이트 */
+    .excel-table tr.row-title td {
+        background: linear-gradient(90deg, #1E3A8A 0%, #172554 100%);
+        color: #FFFFFF;
+        font-weight: 700;
+        font-size: 0.94rem;
+        border-bottom: 2px solid #3B82F6;
+    }
+    .excel-table tr.row-header td {
+        background-color: #1E293B;
+        color: #93C5FD;
+        font-weight: 700;
+        text-align: center;
+        border-bottom: 2px solid #334155;
+    }
+    .excel-table tr.row-section td {
+        background-color: #172554;
+        color: #60A5FA;
+        font-weight: 700;
+    }
+    .excel-table tr.row-subtotal td {
+        background-color: #162033;
+        color: #FDE68A;
+        font-weight: 700;
+        border-top: 1px solid #334155;
+        border-bottom: 1px solid #334155;
+    }
+    .excel-table tr.row-highlight td {
+        background-color: #1E293B;
+        color: #34D399;
+        font-weight: 700;
+    }
+    .excel-table td.cell-danger {
+        background-color: rgba(220, 38, 38, 0.28) !important;
+        color: #FCA5A5 !important;
+        font-weight: 700;
+        border: 1px solid #EF4444;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+_NUM_PATTERN = re.compile(r'^-?[\d,]+(?:\.\d+)?%?$')
+
+
+def render_pretty_excel_table(df, sheet_name=""):
+    """데이터프레임을 보고서 스타일의 예쁜 HTML 표로 렌더링 (상하·좌우 스크롤 지원)"""
+    is_cf_sheet = "03_사업수지" in sheet_name
+    last_col_idx = len(df.columns) - 1
+    rows_html = []
+    for _, row in df.iterrows():
+        cells = [str(v) for v in row.tolist()]
+        joined = " ".join(c for c in cells if c)
+
+        # 행 성격 판별
+        row_cls = ""
+        if "■" in joined:
+            row_cls = "row-title"
+        elif any(k in joined for k in ["★", "세전 당기순이익", "총 사업비 합계", "총 분양매출 합계"]):
+            row_cls = "row-highlight"
+        elif any(k in joined for k in ["소계", "합계"]):
+            row_cls = "row-subtotal"
+        elif any(joined.strip().startswith(p) for p in ["Ⅰ.", "Ⅱ.", "Ⅲ.", "Ⅳ.", "Ⅴ.", "1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. "]):
+            row_cls = "row-section"
+        elif any(k in cells for k in ["항목", "구분", "세부 비목 및 항목명", "비목 구분", "타입"]):
+            row_cls = "row-header"
+
+        is_deficit_row = "재원 과부족" in joined
+        tds = []
+        for c_idx, val in enumerate(cells):
+            escaped = html.escape(val)
+            stripped = val.strip()
+            is_num = bool(stripped and _NUM_PATTERN.match(stripped))
+            is_formula_err = any(tok in stripped for tok in ('#REF!', '#DIV/0!', '#VALUE!', '#NAME?', '#N/A', '#NUM!'))
+            is_neg_deficit = is_deficit_row and is_num and stripped.startswith('-')
+            is_consistency_nonzero = (
+                is_cf_sheet and c_idx == last_col_idx and row_cls != "row-header"
+                and is_num and stripped.replace(',', '').rstrip('%') not in ('0', '0.00', '-0', '-0.00')
+            )
+            cls = "num" if is_num else "txt"
+            if is_formula_err or is_neg_deficit or is_consistency_nonzero:
+                cls += " cell-danger"
+            tds.append(f'<td class="{cls}">{escaped}</td>')
+        rows_html.append(f'<tr class="{row_cls}">{"".join(tds)}</tr>')
+
+    table_html = (
+        '<div class="excel-table-wrap">'
+        '<table class="excel-table">'
+        f'<tbody>{"".join(rows_html)}</tbody>'
+        '</table>'
+        '</div>'
+    )
+    st.markdown(table_html, unsafe_allow_html=True)
+
+
+@st.cache_resource
+def get_engine():
+    return ExcelTemplateEngine("부동산개발_사업성분석_보고서.xlsx")
+
+
+@st.cache_data
+def load_preview_data():
+    return get_engine().get_preview_data()
+
+
+engine = get_engine()
+
+# 세션 상태 초기화 (설계개요 업로드 시 위젯 값 자동 갱신용)
+for k, v in DEFAULT_TEMPLATE_INPUTS.items():
+    wk = f"w_{k}"
+    if wk not in st.session_state:
+        st.session_state[wk] = v
+
+if 'last_uploaded_sig' not in st.session_state:
+    st.session_state['last_uploaded_sig'] = None
+if 'upload_logs' not in st.session_state:
+    st.session_state['upload_logs'] = []
+
+
+# ---------------------------------------------------------
+# 1. 사이드바: 설계개요 파일 업로드 + 변수 입력 폼
+# ---------------------------------------------------------
+with st.sidebar:
+    st.markdown("## 📂 설계개요 파일 자동 입력")
+    uploaded_file = st.file_uploader(
+        "설계개요 파일 업로드 (.xlsx, .csv, .pdf)",
+        type=["xlsx", "csv", "pdf"],
+        help="설계개요 파일을 올리면 대지면적·건폐율·용적률·연면적 등을 자동 추출해 즉시 계산합니다.",
+    )
+
+    if uploaded_file is not None:
+        sig = f"{uploaded_file.name}_{uploaded_file.size}"
+        if st.session_state['last_uploaded_sig'] != sig:
+            extracted, logs = ExcelTemplateEngine.parse_design_overview(uploaded_file)
+            st.session_state['last_uploaded_sig'] = sig
+            if extracted:
+                for key, val in extracted.items():
+                    st.session_state[f"w_{key}"] = val
+                st.session_state['upload_logs'] = logs
+                st.rerun()
+            else:
+                st.session_state['upload_logs'] = ["추출 가능한 건축개요 수치를 찾지 못했습니다. 아래에서 직접 입력해 주세요."]
+
+    if st.session_state['upload_logs']:
+        with st.expander("✅ 설계개요 자동 추출 결과", expanded=True):
+            for msg in st.session_state['upload_logs']:
+                st.caption(f"• {msg}")
+
+    if st.button("🔄 기본값(울산 달동)으로 초기화", use_container_width=True):
+        for k, v in DEFAULT_TEMPLATE_INPUTS.items():
+            st.session_state[f"w_{k}"] = v
+        st.session_state['last_uploaded_sig'] = None
+        st.session_state['upload_logs'] = []
+        st.rerun()
+
+    st.divider()
+    st.markdown("## ⚙️ 사업수지 변수 입력")
+
+    with st.expander("1️⃣ 대지 및 건축개요", expanded=True):
+        st.number_input("공부상 대지면적 (㎡)", min_value=100.0, step=10.0, key="w_land_area_m2")
+        st.number_input("제척 면적 (㎡)", min_value=0.0, step=10.0, key="w_deduct_area_m2")
+        st.number_input("계획 건폐율 (%)", min_value=10.0, max_value=90.0, step=0.5, format="%.2f", key="w_coverage_ratio_pct")
+        st.number_input("계획 용적률 (%)", min_value=100.0, max_value=1500.0, step=5.0, format="%.2f", key="w_far_pct")
+        st.number_input("지상 연면적 (㎡)", min_value=100.0, step=100.0, key="w_gfa_above_m2")
+        st.number_input("지하 연면적 (㎡)", min_value=0.0, step=100.0, key="w_gfa_below_m2")
+
+    with st.expander("2️⃣ 상품별 평당 분양가", expanded=True):
+        st.number_input("아파트 평당 분양가 (천원)", min_value=5000, step=500, key="w_price_apt_py_k")
+        st.number_input("오피스텔 평당 분양가 (천원)", min_value=3000, step=500, key="w_price_ot_py_k")
+        st.number_input("상가 평당 분양가 (천원)", min_value=5000, step=500, key="w_price_retail_py_k")
+
+    with st.expander("3️⃣ 주요 사업비 및 용역비", expanded=True):
+        st.number_input("토지매입비 (억원)", min_value=1.0, step=10.0, key="w_land_purchase_eok")
+        st.number_input("토지 취득세율 (%)", min_value=0.0, max_value=15.0, step=0.1, format="%.2f", key="w_land_tax_pct")
+        st.number_input("직접 도급공사비 (천원/평)", min_value=3000, step=100, key="w_const_cost_py_k")
+        st.number_input("건축 설계비 (천원/평)", min_value=0, step=10, key="w_design_cost_py_k")
+        st.number_input("공사 감리비 (천원/평)", min_value=0, step=10, key="w_supervision_cost_py_k")
+        st.number_input("인허가 용역비 (억원)", min_value=0.0, step=0.5, key="w_permit_service_eok")
+        st.number_input("광고홍보비율 (매출액 대비 %)", min_value=0.0, max_value=5.0, step=0.1, format="%.2f", key="w_ad_ratio_pct")
+        st.number_input("분양대행수수료 (세대당 천원)", min_value=0, step=500, key="w_sales_fee_unit_k")
+        st.number_input("신탁사 보수 (억원)", min_value=0.0, step=1.0, key="w_trust_fee_eok")
+        st.number_input("사업 예비비 (억원)", min_value=0.0, step=1.0, key="w_contingency_eok")
+
+    with st.expander("4️⃣ PF 및 중도금 금융 조건", expanded=False):
+        st.number_input("본 PF 약정한도 (억원)", min_value=10.0, step=10.0, key="w_pf_limit_eok")
+        st.number_input("본 PF 금융수수료율 (%)", min_value=0.0, max_value=5.0, step=0.1, format="%.2f", key="w_pf_fee_pct")
+        st.number_input("본 PF 대출금리 (연 %)", min_value=1.0, max_value=15.0, step=0.25, format="%.2f", key="w_pf_interest_pct")
+        st.number_input("중도금 대출 비율 (%)", min_value=0.0, max_value=80.0, step=5.0, key="w_mid_loan_ratio_pct")
+        st.number_input("중도금 대출 금리 (연 %)", min_value=1.0, max_value=12.0, step=0.25, format="%.2f", key="w_mid_loan_rate_pct")
+
+
+user_inputs = {k: st.session_state[f"w_{k}"] for k in DEFAULT_TEMPLATE_INPUTS}
+
+
+# ---------------------------------------------------------
+# 2. 메인 화면 상단: 헤더 & 대형 엑셀 다운로드 버튼 & 실시간 KPI
+# ---------------------------------------------------------
+st.markdown(
+    """
+    <div class="hero-box">
+        <div class="hero-title">🏢 정밀 사업수지 시뮬레이션 (Excel Template Injection)</div>
+        <div class="hero-sub">설계개요 파일을 올리거나 왼쪽 변수를 수정하면 즉시 요약 지표를 계산하고, 수식·서식이 100% 보존된 완성본 엑셀을 다운로드할 수 있습니다.</div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# 엑셀 바이너리 생성 & 실시간 KPI 계산
+report_bytes = engine.generate_report(user_inputs)
+realtime_kpis, _ = engine.calculate_realtime_summary(user_inputs)
+
+dl_col1, dl_col2 = st.columns([2.2, 1.8])
+with dl_col1:
+    st.download_button(
+        label="📥 완성된 보고서 다운로드 (Excel - 수식·서식 100% 보존)",
+        data=report_bytes,
+        file_name="완성본_부동산개발_사업성분석_보고서.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+    )
+with dl_col2:
+    st.info(
+        f"📐 **적용 면적 요약**: 실사용 대지 `{realtime_kpis['실사용대지_평']:,.2f} 평` · "
+        f"총 연면적 `{realtime_kpis['총연면적_평']:,.2f} 평`"
+    )
+
+st.markdown("##### 📊 실시간 사업수지 시뮬레이션 KPI (입력값 연동)")
+k1, k2, k3, k4 = st.columns(4)
+k1.metric("총 분양매출 (A)", f"{realtime_kpis['총분양매출_억']:,.2f} 억원")
+k2.metric("총 순사업비 (B)", f"{realtime_kpis['총순사업비_억']:,.2f} 억원")
+profit_val = realtime_kpis['세전당기순이익_억']
+k3.metric(
+    "세전 당기순이익",
+    f"{profit_val:,.2f} 억원",
+    delta="흑자" if profit_val >= 0 else "적자",
+    delta_color="normal" if profit_val >= 0 else "inverse",
+)
+k4.metric("손익분기 분양률 (BEP)", f"{realtime_kpis['손익분기분양률_pct']:.2f} %")
+
+# 정합성검증 및 재원 과부족 경보 시스템
+validation = engine.validate_feasibility(user_inputs)
+if validation['errors'] or validation['warnings']:
+    for err in validation['errors']:
+        st.error(f"🚨 **[경고] {err}**")
+    for warn in validation['warnings']:
+        st.warning(f"⚠️ **[주의] {warn}**")
+else:
+    st.success(
+        f"✅ **정합성 검증 통과 · 재원 과부족 이상 없음** "
+        f"(추정 최소 가용재원: `+{validation['est_net_cash_eok']:,.2f} 억원`)"
+    )
+
+st.divider()
+
+
+# ---------------------------------------------------------
+# 3. 메인 화면 하단: 원본 엑셀 시트 미리보기 (예쁜 보고서 표)
+# ---------------------------------------------------------
+st.markdown("### 📑 엑셀 보고서 시트 미리보기")
+st.caption("상하·좌우 스크롤을 통해 전체 시트 내용을 보고서 양식 그대로 확인하실 수 있습니다.")
+
+sheets_data = load_preview_data()
+sheet_names = list(sheets_data.keys())
+tabs = st.tabs([f"📄 {name}" for name in sheet_names])
+
+for tab, name in zip(tabs, sheet_names):
+    with tab:
+        df_sheet = sheets_data[name]
+        st.caption(f"시트명: `{name}` · 총 {len(df_sheet)}행 × {len(df_sheet.columns)}열")
+        render_pretty_excel_table(df_sheet, sheet_name=name)
