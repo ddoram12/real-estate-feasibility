@@ -24,6 +24,14 @@ DEFAULT_TEMPLATE_INPUTS = {
     'settle_months': 1,             # 준공 후 정산기간 (개월)
     'mid_payment_count': 6,         # 중도금 분할 횟수 (회)
     'mid_interest_type': '이자후불제',  # 중도금 이자지원 방식
+    # 1-3) 세대수 및 상가 면적 (02_건축개요및면적표 D21:D24, F25, G25 연동)
+    'apt_84a_units': 120,           # 아파트 84A 세대수
+    'apt_84b_units': 69,            # 아파트 84B 세대수
+    'ot_84a_units': 26,             # 오피스텔 84OA 실수
+    'ot_84b_units': 26,             # 오피스텔 84OB 실수
+    'retail_excl_py': 374.34,       # 상가 전용면적 (평)
+    'retail_sales_py': 499.13,      # 상가 분양면적 (평)
+    'parking_total': 354,           # 계획 총 주차대수 (대)
     # 2) 상품별 평당 분양가 (천원/평)
     'price_apt_py_k': 24500,        # 아파트 평당 분양가 (천원)
     'price_ot_py_k': 15000,         # 오피스텔 평당 분양가 (천원)
@@ -58,6 +66,83 @@ class ExcelTemplateEngine:
         self.template_path = template_path
 
     @staticmethod
+    def generate_rough_design(land_area_m2, far_pct, ratio_apt_pct=73.0, ratio_ot_pct=21.0, ratio_retail_pct=6.0):
+        """
+        설계개요가 없을 때 토지면적(㎡), 용적률(%), 아파트·오피스텔·상가 비율(%)만으로
+        울산 달동 레퍼런스 및 국내 주상복합 실무 기준에 맞춘 개략 설계개요를 자동 생성
+        """
+        land_m2 = max(100.0, float(land_area_m2))
+        far = max(100.0, float(far_pct))
+
+        # 비율 정규화 (합계 100%)
+        r_sum = max(1e-6, float(ratio_apt_pct) + float(ratio_ot_pct) + float(ratio_retail_pct))
+        r_apt = float(ratio_apt_pct) / r_sum
+        r_ot = float(ratio_ot_pct) / r_sum
+        r_ret = float(ratio_retail_pct) / r_sum
+
+        # 1) 건폐율 & 지상 연면적 (주상복합 상업지역 실무 기준 건폐율 48.0%)
+        coverage_pct = 48.0
+        gfa_above_m2 = round(land_m2 * (far / 100.0), 2)
+        gfa_above_py = gfa_above_m2 / 3.305785
+
+        # 2) 상품별 세대수·면적 산출 (울산 달동 84㎡ 국민평형 + 주상복합 전용률 기준)
+        # 아파트: 전용률 74.1% (전용 25.71평 / 공급 34.71평)
+        apt_units = max(0, int(round((gfa_above_py * r_apt) / 34.71)))
+        apt_84a = int(round(apt_units * 0.635))
+        apt_84b = max(0, apt_units - apt_84a)
+
+        # 오피스텔: 전용률 51.8% (전용 25.71평 / 지상공급 34.71평 / 계약 49.67평)
+        ot_units = max(0, int(round((gfa_above_py * r_ot) / 34.71)))
+        ot_84a = ot_units // 2
+        ot_84b = ot_units - ot_84a
+
+        # 상가: 분양면적 = 지상연면적 × 상가비율, 전용률 60.0% (실무 50~65% 안전 기준)
+        retail_sales_py = round(gfa_above_py * r_ret, 2)
+        retail_excl_py = round(retail_sales_py * 0.60, 2)
+
+        # 3) 법정·실무 주차대수 (아파트 1.4대/세대, 오피스텔 1.4대/실, 상가 110㎡당 1대)
+        park_apt = int(round(apt_units * 1.40))
+        park_ot = int(round(ot_units * 1.40))
+        park_ret = int(round((retail_sales_py * 3.305785) / 110.0))
+        parking_total = max(10, park_apt + park_ot + park_ret)
+
+        # 4) 지하 연면적 (지상 대비 43.7% vs 주차대수 × 36.7㎡/대 중 큰 값 적용)
+        gfa_below_m2 = round(max(gfa_above_m2 * 0.437, parking_total * 36.7), 2)
+
+        # 5) 지하·지상 층수 자동 산정
+        # 지하: 1개층 바닥면적 ≈ 대지 × 0.82 (흙막이 이격 고려)
+        floors_below = max(1, min(8, int(math.ceil(gfa_below_m2 / (land_m2 * 0.82)))))
+        # 지상: 주상복합 타워부 기준층 효율 ≈ 대지 × 0.208 (울산 달동 실측)
+        floors_above = max(5, min(60, int(round(gfa_above_m2 / (land_m2 * 0.208)))))
+
+        generated = {
+            'land_area_m2': round(land_m2, 2),
+            'deduct_area_m2': 0.0,
+            'coverage_ratio_pct': coverage_pct,
+            'far_pct': round(far, 2),
+            'gfa_above_m2': gfa_above_m2,
+            'gfa_below_m2': gfa_below_m2,
+            'floors_below': floors_below,
+            'floors_above': floors_above,
+            'apt_84a_units': apt_84a,
+            'apt_84b_units': apt_84b,
+            'ot_84a_units': ot_84a,
+            'ot_84b_units': ot_84b,
+            'retail_excl_py': retail_excl_py,
+            'retail_sales_py': retail_sales_py,
+            'parking_total': parking_total,
+        }
+        sch = ExcelTemplateEngine.compute_schedule(generated)
+        summary_logs = [
+            f"대지 {land_m2:,.1f}㎡ ({land_m2/3.305785:,.1f}평) · 용적률 {far:.1f}% · 건폐율 {coverage_pct:.1f}%",
+            f"지상 {gfa_above_m2:,.1f}㎡ / 지하 {gfa_below_m2:,.1f}㎡ (지하/지상 {gfa_below_m2/gfa_above_m2*100:.1f}%)",
+            f"규모: 지하 {floors_below}층 ~ 지상 {floors_above}층 (본공사 {sch['const_months']}개월, 총 {sch['total_months']}개월)",
+            f"세대/실: 아파트 {apt_units}세대(84A {apt_84a}·84B {apt_84b}) + 오피스텔 {ot_units}실 + 상가 {retail_sales_py:,.1f}평",
+            f"예상 주차대수: 총 {parking_total:,}대 (APT {park_apt} · OT {park_ot} · 상가 {park_ret})",
+        ]
+        return generated, summary_logs
+
+    @staticmethod
     def compute_schedule(user_inputs=None):
         """
         설계개요(지하/지상 층수, 착공 전/정산 기간)를 바탕으로
@@ -70,10 +155,9 @@ class ExcelTemplateEngine:
         settle_months = max(1, min(6, int(inputs['settle_months'])))
         mid_count = max(3, min(6, int(inputs.get('mid_payment_count', 6))))
 
-        # 02_건축개요및면적표 F31~F35 공식과 동일: 지하*2.0 + 지상*0.5 + 가설3 + 마감7
-        raw_const = round(floors_below * 2.0 + floors_above * 0.5 + 3.0 + 7.0)
-        # 표준공정율 시트 지원 범위(12~50개월)로 안전 클램프
-        const_months = max(12, min(50, int(raw_const)))
+        # 02_건축개요및면적표 F31~F35 공식과 동일 (엑셀 ROUND와 동일한 사사오입 적용)
+        raw_const = floors_below * 2.0 + floors_above * 0.5 + 3.0 + 7.0
+        const_months = max(12, min(50, int(math.floor(raw_const + 0.5))))
         total_months = pre_months + const_months + settle_months
 
         pf_m = max(4, pre_months - 1)          # 본PF 기표월 (착공 2개월 전, 기본 M09)
@@ -703,6 +787,26 @@ class ExcelTemplateEngine:
         ws_arch['C14'] = float(inputs['gfa_below_m2'])
         ws_arch['C16'] = f"지하 {sch['floors_below']}층 ~ 지상 {sch['floors_above']}층"
 
+        # 세대수 및 상가 면적 연동 (D21:D24, F25, G25)
+        apt_a = int(inputs.get('apt_84a_units', 120))
+        apt_b = int(inputs.get('apt_84b_units', 69))
+        ot_a = int(inputs.get('ot_84a_units', 26))
+        ot_b = int(inputs.get('ot_84b_units', 26))
+        ret_excl = float(inputs.get('retail_excl_py', 374.34))
+        ret_sales = float(inputs.get('retail_sales_py', 499.13))
+        parking_tot = int(inputs.get('parking_total', 354))
+
+        ws_arch['D21'] = apt_a
+        ws_arch['D22'] = apt_b
+        ws_arch['D23'] = ot_a
+        ws_arch['D24'] = ot_b
+        ws_arch['F25'] = ret_excl
+        ws_arch['G25'] = ret_sales
+        tot_units = apt_a + apt_b + ot_a + ot_b
+        ws_arch['C17'] = f"총 {tot_units}세대/실 (아파트 {apt_a + apt_b}세대, 오피스텔 {ot_a + ot_b}실)"
+        ws_arch['E17'] = f"총 {parking_tot}대"
+        ws_arch['C26'] = f"{tot_units}세대(실)"
+
         # 공기 산정표 (D31, D32, F36, F37 -> F35, F38 수식 자동 연동)
         ws_arch['D31'] = sch['floors_below']
         ws_arch['D32'] = sch['floors_above']
@@ -729,6 +833,10 @@ class ExcelTemplateEngine:
 
         # --- [03_사업수지및CashFlow_통합] 시트 고정 입력 셀 매핑 ---
         ws_cf = wb['03_사업수지및CashFlow_통합']
+        # 03 시트 표시용 수량 연동
+        ws_cf['C15'] = apt_a + apt_b
+        ws_cf['C18'] = ot_a + ot_b
+        ws_cf['C21'] = ret_sales
         ws_cf['E15'] = price_apt
         ws_cf['E18'] = price_ot
         ws_cf['E21'] = price_retail
@@ -957,12 +1065,13 @@ class ExcelTemplateEngine:
         total_gfa_py = total_gfa_m2 / 3.305785
         gfa_above_py = gfa_above_m2 / 3.305785
 
-        base_total_gfa_py = (29701.50 + 12990.77) / 3.305785
-        scale = (total_gfa_py / base_total_gfa_py) if base_total_gfa_py > 0 else 1.0
+        apt_units_tot = int(inputs.get('apt_84a_units', 120)) + int(inputs.get('apt_84b_units', 69))
+        ot_units_tot = int(inputs.get('ot_84a_units', 26)) + int(inputs.get('ot_84b_units', 26))
+        tot_units_all = apt_units_tot + ot_units_tot
 
-        apt_sales_py = 6559.77 * scale
-        ot_sales_py = 2582.68 * scale
-        retail_sales_py = 499.13 * scale
+        apt_sales_py = apt_units_tot * (6559.77 / 189.0)
+        ot_sales_py = ot_units_tot * (2582.68 / 52.0)
+        retail_sales_py = float(inputs.get('retail_sales_py', 499.13))
 
         price_apt = float(inputs['price_apt_py_k'])
         price_ot = float(inputs['price_ot_py_k'])
@@ -994,7 +1103,7 @@ class ExcelTemplateEngine:
         mh_op_k = 12 * 42500
         hug_sales_k = round((rev_apt_k * 0.7) * 0.0035 * (sch['const_months'] / 12.0))
         ad_k = round(total_rev_k * (float(inputs['ad_ratio_pct']) / 100.0))
-        sales_agency_k = round(241 * float(inputs['sales_fee_unit_k']))
+        sales_agency_k = round(tot_units_all * float(inputs['sales_fee_unit_k']))
         total_sales_cost_k = mh_rent_k + mh_build_k + mh_op_k + hug_sales_k + ad_k + sales_agency_k
 
         advisory_k = 200000
@@ -1006,7 +1115,7 @@ class ExcelTemplateEngine:
         prop_tax_k = round(land_cost_k * 0.01)
         school_tax_k = round(rev_apt_k * 0.004)
         traffic_tax_k = round(gfa_above_py * 80)
-        sewage_tax_k = 241 * 2100
+        sewage_tax_k = tot_units_all * 2100
         infra_levy_k = round(direct_const_k * 0.002)
         total_tax_k = preserv_tax_k + prop_tax_k + school_tax_k + traffic_tax_k + sewage_tax_k + infra_levy_k
 

@@ -211,31 +211,72 @@ if 'upload_logs' not in st.session_state:
 
 
 # ---------------------------------------------------------
-# 1. 사이드바: 설계개요 파일 업로드 + 변수 입력 폼
+# 1. 사이드바: 설계개요 입력 방식 선택 (파일 업로드 OR 개략 자동 생성)
 # ---------------------------------------------------------
 with st.sidebar:
-    st.markdown("## 📂 설계개요 파일 자동 입력")
-    uploaded_file = st.file_uploader(
-        "설계개요 파일 업로드 (.xlsx, .csv, .pdf)",
-        type=["xlsx", "csv", "pdf"],
-        help="설계개요 파일을 올리면 대지면적·건폐율·용적률·연면적 등을 자동 추출해 즉시 계산합니다.",
+    st.markdown("## 📂 설계개요 입력 / 자동 생성")
+    design_mode = st.radio(
+        "입력 방식 선택",
+        ["📁 설계개요 파일 업로드", "✨ 설계개요 없음 (개략 자동 생성)"],
+        horizontal=False,
+        label_visibility="collapsed",
     )
 
-    if uploaded_file is not None:
-        sig = f"{uploaded_file.name}_{uploaded_file.size}"
-        if st.session_state['last_uploaded_sig'] != sig:
-            extracted, logs = ExcelTemplateEngine.parse_design_overview(uploaded_file)
-            st.session_state['last_uploaded_sig'] = sig
-            if extracted:
-                for key, val in extracted.items():
-                    st.session_state[f"w_{key}"] = val
-                st.session_state['upload_logs'] = logs
-                st.rerun()
-            else:
-                st.session_state['upload_logs'] = ["추출 가능한 건축개요 수치를 찾지 못했습니다. 아래에서 직접 입력해 주세요."]
+    if design_mode == "📁 설계개요 파일 업로드":
+        uploaded_file = st.file_uploader(
+            "설계개요 파일 업로드 (.xlsx, .csv, .pdf)",
+            type=["xlsx", "csv", "pdf"],
+            help="설계개요 파일을 올리면 대지면적·건폐율·용적률·연면적·층수 등을 자동 추출해 즉시 계산합니다.",
+        )
+
+        if uploaded_file is not None:
+            sig = f"{uploaded_file.name}_{uploaded_file.size}"
+            if st.session_state['last_uploaded_sig'] != sig:
+                extracted, logs = ExcelTemplateEngine.parse_design_overview(uploaded_file)
+                st.session_state['last_uploaded_sig'] = sig
+                if extracted:
+                    for key, val in extracted.items():
+                        st.session_state[f"w_{key}"] = val
+                    st.session_state['upload_logs'] = logs
+                    st.rerun()
+                else:
+                    st.session_state['upload_logs'] = ["추출 가능한 건축개요 수치를 찾지 못했습니다. 아래에서 직접 입력해 주세요."]
+    else:
+        st.caption("토지면적·용적률·상품비율만 넣으면 울산 달동 및 주상복합 실무 기준으로 건축개요·세대수·층수·공기를 자동 생성합니다.")
+        unit_choice = st.radio("토지 면적 단위", ["평", "㎡"], horizontal=True)
+        if unit_choice == "평":
+            rough_land_input = st.number_input("토지 면적 (평)", min_value=100.0, value=1200.0, step=50.0)
+            rough_land_m2 = rough_land_input * 3.305785
+        else:
+            rough_land_m2 = st.number_input("토지 면적 (㎡)", min_value=300.0, value=3960.5, step=100.0)
+
+        rough_far = st.number_input("목표 용적률 (%)", min_value=150.0, max_value=1200.0, value=750.0, step=10.0)
+        rc1, rc2, rc3 = st.columns(3)
+        with rc1:
+            r_apt = st.number_input("APT(%)", min_value=0, max_value=100, value=73, step=1)
+        with rc2:
+            r_ot = st.number_input("OT(%)", min_value=0, max_value=100, value=21, step=1)
+        with rc3:
+            r_ret = st.number_input("상가(%)", min_value=0, max_value=100, value=6, step=1)
+
+        if r_apt + r_ot + r_ret != 100:
+            st.warning(f"비율 합계: {r_apt + r_ot + r_ret}% (적용 시 100%로 자동 보정)")
+
+        if st.button("🚀 개략 설계개요 자동 생성 & 적용", type="primary", use_container_width=True):
+            gen_inputs, gen_logs = ExcelTemplateEngine.generate_rough_design(
+                land_area_m2=rough_land_m2,
+                far_pct=rough_far,
+                ratio_apt_pct=r_apt,
+                ratio_ot_pct=r_ot,
+                ratio_retail_pct=r_ret,
+            )
+            for key, val in gen_inputs.items():
+                st.session_state[f"w_{key}"] = val
+            st.session_state['upload_logs'] = gen_logs
+            st.rerun()
 
     if st.session_state['upload_logs']:
-        with st.expander("✅ 설계개요 자동 추출 결과", expanded=True):
+        with st.expander("✅ 적용된 설계개요 요약", expanded=True):
             for msg in st.session_state['upload_logs']:
                 st.caption(f"• {msg}")
 
