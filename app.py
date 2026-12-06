@@ -257,6 +257,14 @@ with st.sidebar:
         st.number_input("지상 연면적 (㎡)", min_value=100.0, step=100.0, key="w_gfa_above_m2")
         st.number_input("지하 연면적 (㎡)", min_value=0.0, step=100.0, key="w_gfa_below_m2")
 
+    with st.expander("🗓️ 건축 규모 · 사업기간 · 중도금 일정 (자동연동)", expanded=True):
+        st.number_input("지하 층수 (층당 2.0개월)", min_value=1, max_value=10, step=1, key="w_floors_below")
+        st.number_input("지상 층수 (층당 0.5개월)", min_value=3, max_value=70, step=1, key="w_floors_above")
+        st.number_input("착공 전 인허가/토지기간 (개월)", min_value=6, max_value=24, step=1, key="w_pre_months")
+        st.number_input("준공 후 정산기간 (개월)", min_value=1, max_value=6, step=1, key="w_settle_months")
+        st.selectbox("중도금 분할 횟수 (회)", [4, 5, 6], key="w_mid_payment_count")
+        st.selectbox("중도금 이자지원 방식", ["이자후불제", "무이자"], key="w_mid_interest_type")
+
     with st.expander("2️⃣ 상품별 평당 분양가", expanded=True):
         st.number_input("아파트 평당 분양가 (천원)", min_value=5000, step=500, key="w_price_apt_py_k")
         st.number_input("오피스텔 평당 분양가 (천원)", min_value=3000, step=500, key="w_price_ot_py_k")
@@ -312,9 +320,12 @@ with dl_col1:
         use_container_width=True,
     )
 with dl_col2:
+    sch = realtime_kpis['schedule']
+    mid_str = ", ".join(f"M{m:02d}" for m in sch['mid_months'])
     st.info(
-        f"📐 **적용 면적 요약**: 실사용 대지 `{realtime_kpis['실사용대지_평']:,.2f} 평` · "
-        f"총 연면적 `{realtime_kpis['총연면적_평']:,.2f} 평`"
+        f"📐 **면적**: 대지 `{realtime_kpis['실사용대지_평']:,.2f} 평` · 연면적 `{realtime_kpis['총연면적_평']:,.2f} 평`\n\n"
+        f"🗓️ **자동 일정 ({sch['total_months']}개월)**: 본공사 `{sch['const_months']}개월` (착공 `M{sch['start_m']:02d}` → 준공/잔금 `M{sch['completion_m']:02d}`) · "
+        f"중도금({sch['mid_count']}회): `{mid_str}`"
     )
 
 st.markdown("##### 📊 실시간 사업수지 시뮬레이션 KPI (입력값 연동)")
