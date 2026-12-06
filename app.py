@@ -282,10 +282,31 @@ with st.sidebar:
         st.number_input("신탁사 보수 (억원)", min_value=0.0, step=1.0, key="w_trust_fee_eok")
         st.number_input("사업 예비비 (억원)", min_value=0.0, step=1.0, key="w_contingency_eok")
 
-    with st.expander("4️⃣ PF 및 중도금 금융 조건", expanded=False):
-        st.number_input("본 PF 약정한도 (억원)", min_value=10.0, step=10.0, key="w_pf_limit_eok")
+    with st.expander("4️⃣ 본 PF (선·중·후순위) 및 중도금 조건", expanded=True):
+        st.caption("기표: 후순위→중순위→선순위 | 추가인출·중간상환: 선순위 | 만기상환: 선→중→후")
+        c_s1, c_s2 = st.columns(2)
+        with c_s1:
+            st.number_input("선순위 한도 (억)", min_value=0.0, step=10.0, key="w_pf_senior_eok")
+        with c_s2:
+            st.number_input("선순위 금리 (%)", min_value=0.0, max_value=20.0, step=0.25, format="%.2f", key="w_pf_senior_rate_pct")
+
+        c_m1, c_m2 = st.columns(2)
+        with c_m1:
+            st.number_input("중순위 한도 (억)", min_value=0.0, step=10.0, key="w_pf_mezz_eok")
+        with c_m2:
+            st.number_input("중순위 금리 (%)", min_value=0.0, max_value=25.0, step=0.25, format="%.2f", key="w_pf_mezz_rate_pct")
+
+        c_j1, c_j2 = st.columns(2)
+        with c_j1:
+            st.number_input("후순위 한도 (억)", min_value=0.0, step=10.0, key="w_pf_junior_eok")
+        with c_j2:
+            st.number_input("후순위 금리 (%)", min_value=0.0, max_value=30.0, step=0.25, format="%.2f", key="w_pf_junior_rate_pct")
+
+        total_pf_eok = st.session_state["w_pf_senior_eok"] + st.session_state["w_pf_mezz_eok"] + st.session_state["w_pf_junior_eok"]
+        st.caption(f"💡 총 본 PF 약정한도 합계: **{total_pf_eok:,.1f} 억원**")
+
+        st.number_input("최초 기표 금액 (억, 0=자동)", min_value=0.0, step=10.0, key="w_pf_init_draw_eok")
         st.number_input("본 PF 금융수수료율 (%)", min_value=0.0, max_value=5.0, step=0.1, format="%.2f", key="w_pf_fee_pct")
-        st.number_input("본 PF 대출금리 (연 %)", min_value=1.0, max_value=15.0, step=0.25, format="%.2f", key="w_pf_interest_pct")
         st.number_input("중도금 대출 비율 (%)", min_value=0.0, max_value=80.0, step=5.0, key="w_mid_loan_ratio_pct")
         st.number_input("중도금 대출 금리 (연 %)", min_value=1.0, max_value=12.0, step=0.25, format="%.2f", key="w_mid_loan_rate_pct")
 

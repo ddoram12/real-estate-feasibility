@@ -39,10 +39,15 @@ DEFAULT_TEMPLATE_INPUTS = {
     'sales_fee_unit_k': 10000,      # 분양대행수수료 (세대당 천원)
     'trust_fee_eok': 10.0,          # 신탁사 보수 (억원)
     'contingency_eok': 20.0,        # 사업 예비비 (억원)
-    # 4) 금융 및 중도금 조건
-    'pf_limit_eok': 1290.0,         # 본 PF 약정한도 (억원)
+    # 4) 금융 및 중도금 조건 (선순위/중순위/후순위 PF 트렌치)
+    'pf_senior_eok': 900.0,         # 선순위 PF 한도 (억원)
+    'pf_senior_rate_pct': 5.0,      # 선순위 PF 금리 (연 %)
+    'pf_mezz_eok': 250.0,           # 중순위 PF 한도 (억원)
+    'pf_mezz_rate_pct': 7.0,        # 중순위 PF 금리 (연 %)
+    'pf_junior_eok': 140.0,         # 후순위 PF 한도 (억원)
+    'pf_junior_rate_pct': 9.5,      # 후순위 PF 금리 (연 %)
+    'pf_init_draw_eok': 450.0,      # 최초 기표 금액 (억원, 0 입력 시 당월 필요자금 자동 기표)
     'pf_fee_pct': 1.2,              # 본 PF 금융수수료율 (%)
-    'pf_interest_pct': 5.0,         # 본 PF 대출금리 (연 %)
     'mid_loan_ratio_pct': 60.0,     # 중도금 대출 비율 (%)
     'mid_loan_rate_pct': 4.5,       # 중도금 대출 금리 (연 %)
 }
@@ -472,34 +477,121 @@ class ExcelTemplateEngine:
             ws.cell(77, c, f"={L}32+{L}43+{L}51+{L}58+{L}67+{L}73+{L}76")
             ws.cell(78, c, f"={L}15+{L}18+{L}21-{L}77")
 
-            # 7) Financing Waterfall (R80~R88)
+        # 7) Financing Waterfall (R80~R88) & Ⅵ. PF 트렌치 상세 스케줄 (R106~R118)
+        # 트렌치 헤더 및 메타데이터(A~H열) 구성
+        tranche_header_row = 106
+        ws.cell(tranche_header_row, 2, "Ⅵ. 본 PF 트렌치별(선순위·중순위·후순위) 조달·상환·이자 상세 스케줄 (기표: 후→중→선 / 상환: 선→중→후)")
+        self._copy_cell_style(ws.cell(101, 2), ws.cell(tranche_header_row, 2))
+
+        senior_lim_k = int(round(float(inputs['pf_senior_eok']) * 100000))
+        mezz_lim_k = int(round(float(inputs['pf_mezz_eok']) * 100000))
+        junior_lim_k = int(round(float(inputs['pf_junior_eok']) * 100000))
+        senior_rate = float(inputs['pf_senior_rate_pct']) / 100.0
+        mezz_rate = float(inputs['pf_mezz_rate_pct']) / 100.0
+        junior_rate = float(inputs['pf_junior_rate_pct']) / 100.0
+        init_draw_k = int(round(float(inputs.get('pf_init_draw_eok', 0.0)) * 100000))
+
+        tranche_meta = [
+            (107, "1-1", "선순위(Senior) 대출 인출", senior_lim_k, "천원", senior_rate, f"={sum_L}107", f"=C107/$C$85", "최초 기표 3순위 (미인출 잔여분) + 공사 중 추가인출"),
+            (108, "1-2", "선순위(Senior) 대출 상환", "-", "천원", "1순위 상환", f"={sum_L}108", "-", "중간 분양대금 유입 시 선순위 우선 상환 + 준공 완제"),
+            (109, "1-3", "선순위(Senior) 기말 잔액", "=C107", "천원", "한도 내 추가인출", f"={last_m_L}109", "-", "기초잔액 + 인출 - 상환 (잔여한도 = C107 - 전월잔액)"),
+            (110, "1-4", "선순위(Senior) 당월 이자", f"=MAX({first_L}109:{last_m_L}109)", "천원", "=E107", f"={sum_L}110", f"=F110/$F$90", "전월 선순위 잔액 × 선순위 금리 / 12"),
+            (111, "2-1", "중순위(Mezzanine) 대출 인출", mezz_lim_k, "천원", mezz_rate, f"={sum_L}111", f"=C111/$C$85", "최초 기표 2순위 (후순위 인출 후 잔여 기표액)"),
+            (112, "2-2", "중순위(Mezzanine) 대출 상환", "-", "천원", "2순위 상환", f"={sum_L}112", "-", "준공 시 선순위 완제 후 2순위 상환"),
+            (113, "2-3", "중순위(Mezzanine) 기말 잔액", "=C111", "천원", "최초기표 2순위", f"={last_m_L}113", "-", "기초잔액 + 인출 - 상환"),
+            (114, "2-4", "중순위(Mezzanine) 당월 이자", f"=MAX({first_L}113:{last_m_L}113)", "천원", "=E111", f"={sum_L}114", f"=F114/$F$90", "전월 중순위 잔액 × 중순위 금리 / 12"),
+            (115, "3-1", "후순위(Junior) 대출 인출", junior_lim_k, "천원", junior_rate, f"={sum_L}115", f"=C115/$C$85", "최초 기표 1순위 (기표액 내 최우선 인출)"),
+            (116, "3-2", "후순위(Junior) 대출 상환", "-", "천원", "3순위 상환", f"={sum_L}116", "-", "준공 시 선·중순위 완제 후 3순위 상환"),
+            (117, "3-3", "후순위(Junior) 기말 잔액", "=C115", "천원", "최초기표 1순위", f"={last_m_L}117", "-", "기초잔액 + 인출 - 상환"),
+            (118, "3-4", "후순위(Junior) 당월 이자", f"=MAX({first_L}117:{last_m_L}117)", "천원", "=E115", f"={sum_L}118", f"=F118/$F$90", "전월 후순위 잔액 × 후순위 금리 / 12"),
+        ]
+        for r_t, no_s, name_s, c_val, d_val, e_val, f_val, g_val, h_val in tranche_meta:
+            for col_i, val_i in enumerate((no_s, name_s, c_val, d_val, e_val, f_val, g_val, h_val), start=1):
+                cell = ws.cell(r_t, col_i, val_i)
+                self._copy_cell_style(ws.cell(102, col_i), cell)
+            # 금리 셀 % 서식
+            if r_t in (107, 110, 111, 114, 115, 118):
+                ws.cell(r_t, 5).number_format = '0.00%'
+            for c_m in range(first_col, chk_col + 1):
+                src_r = 103 if r_t in (110, 114, 118) else 102
+                self._copy_cell_style(orig_month_styles[src_r], ws.cell(r_t, c_m))
+            self._copy_cell_style(orig_sum_styles[103], ws.cell(r_t, sum_col))
+            self._copy_cell_style(orig_chk_styles[103], ws.cell(r_t, chk_col))
+
+        # 본PF 총 한도 & 가중평균 금리를 트렌치 합계에 수식 연동
+        ws['C69'] = "=C107+C111+C115"
+        ws['C70'] = "=C107+C111+C115"
+        ws['C85'] = "=C107+C111+C115"
+        ws['E71'] = "=IF((C107+C111+C115)>0, (C107*E107+C111*E111+C115*E115)/(C107+C111+C115), 0)"
+        ws['E85'] = f"한도 {round((senior_lim_k + mezz_lim_k + junior_lim_k) / 100000, 1):,.1f}억"
+
+        # 월별 Waterfall + 트렌치 수식 생성 (M01 ~ M{T})
+        for m in range(1, T + 1):
+            c = m_col(m)
+            L = get_column_letter(c)
             pL = get_column_letter(c - 1) if m > 1 else None
+
             ws.cell(80, c, 0 if m == 1 else f"={pL}88")
             ws.cell(81, c, f"={L}25")
             ws.cell(82, c, f"={L}32+{L}43+{L}51+{L}58+{L}67+{L}69+{L}70+{L}72+{L}76")
-            # PF 대출이자: 하드코딩 0.05 제거 -> $E$71 연동!
-            ws.cell(83, c, 0 if m == 1 else f"=ROUND({pL}87*$E$71/12, 0)")
 
-            # 본PF 대출 인출 (R85): 기표월 초기 인출 + 공사기간 부족자금 한도 내 자동 인출
+            # 각 트렌치 당월 이자 (전월 잔액 × 각 트렌치 금리 / 12)
+            ws.cell(110, c, 0 if m == 1 else f"=ROUND({pL}109*$E$107/12, 0)")
+            ws.cell(114, c, 0 if m == 1 else f"=ROUND({pL}113*$E$111/12, 0)")
+            ws.cell(118, c, 0 if m == 1 else f"=ROUND({pL}117*$E$115/12, 0)")
+            # R83 총 당월 PF 이자 = 선+중+후 합계
+            ws.cell(83, c, f"={L}110+{L}114+{L}118")
+
+            # 각 트렌치 인출 (최초기표: 후순위 -> 중순위 -> 선순위 / 추가기표: 선순위 잔여한도 내)
             if m == pf_m:
-                ws.cell(85, c, f"=MIN($C$85, MAX(17000000, {L}82+{L}83-{L}80-{L}81+1000000))")
+                if init_draw_k > 0:
+                    init_expr = f"MIN($C$85, MAX({init_draw_k}, {L}82+{L}83-{L}80-{L}81+1000000))"
+                else:
+                    init_expr = f"MIN($C$85, MAX(17000000, {L}82+{L}83-{L}80-{L}81+1000000))"
+                ws.cell(115, c, f"=MIN($C$115, {init_expr})")
+                ws.cell(111, c, f"=MIN($C$111, MAX(0, ({init_expr})-{L}115))")
+                ws.cell(107, c, f"=MIN($C$107, MAX(0, ({init_expr})-{L}115-{L}111))")
             elif pf_m < m < comp_m:
-                ws.cell(85, c, f"=IF({L}80+{L}81-{L}82-{L}83<0, MIN(MAX(0, $C$85-{pL}87), -({L}80+{L}81-{L}82-{L}83)), 0)")
+                # 추가 기표는 선순위 잔여 한도 내에서만 인출
+                ws.cell(115, c, 0)
+                ws.cell(111, c, 0)
+                ws.cell(107, c, f"=IF({L}80+{L}81-{L}82-{L}83<0, MIN(MAX(0, $C$107-{pL}109), -({L}80+{L}81-{L}82-{L}83)), 0)")
             else:
-                ws.cell(85, c, 0)
+                ws.cell(115, c, 0)
+                ws.cell(111, c, 0)
+                ws.cell(107, c, 0)
 
-            # 재원 과부족 (R84)
+            # R85 총 당월 PF 인출 = 선+중+후
+            ws.cell(85, c, f"={L}107+{L}111+{L}115")
+
+            # R84 재원 과부족
             ws.cell(84, c, f"={L}80+{L}81+{L}85-{L}82-{L}83")
 
-            # 본PF 대출 상환 (R86)
+            # 각 트렌치 상환 (중간 분양대금: 선순위 우선 상환 / 준공월: 선 -> 중 -> 후 순으로 상환)
             if start_m <= m < comp_m:
-                ws.cell(86, c, f"=IF({L}84>31500000, MIN({pL}87, {L}84-31500000), 0)")
+                ws.cell(108, c, f"=IF({L}84>31500000, MIN({pL}109, {L}84-31500000), 0)")
+                ws.cell(112, c, 0)
+                ws.cell(116, c, 0)
             elif m == comp_m:
-                ws.cell(86, c, f"={pL}87")
+                # 준공월: 선순위 -> 중순위 -> 후순위 순으로 전액 상환
+                ws.cell(108, c, f"={pL}109")
+                ws.cell(112, c, f"={pL}113")
+                ws.cell(116, c, f"={pL}117")
             else:
-                ws.cell(86, c, 0)
+                ws.cell(108, c, 0)
+                ws.cell(112, c, 0)
+                ws.cell(116, c, 0)
 
-            ws.cell(87, c, f"={L}85-{L}86" if m == 1 else f"={pL}87+{L}85-{L}86")
+            # R86 총 당월 PF 상환 = 선+중+후
+            ws.cell(86, c, f"={L}108+{L}112+{L}116")
+
+            # 각 트렌치 기말 잔액
+            ws.cell(109, c, f"={L}107-{L}108" if m == 1 else f"={pL}109+{L}107-{L}108")
+            ws.cell(113, c, f"={L}111-{L}112" if m == 1 else f"={pL}113+{L}111-{L}112")
+            ws.cell(117, c, f"={L}115-{L}116" if m == 1 else f"={pL}117+{L}115-{L}116")
+
+            # R87 총 기말 PF 잔액 = 선+중+후
+            ws.cell(87, c, f"={L}109+{L}113+{L}117")
             ws.cell(88, c, f"={L}84-{L}86")
 
             # 8) 중도금 대출 누적잔액 & 대납이자 & 준공월 상환회수 (R102~R104)
@@ -549,6 +641,7 @@ class ExcelTemplateEngine:
             75, 76, 77, 78,
             81, 82, 83, 85, 86,
             103, 104,
+            107, 108, 110, 111, 112, 114, 115, 116, 118,
         ]
         for r in sum_rows:
             ws.cell(r, sum_col, f"=SUM({first_L}{r}:{last_m_L}{r})")
@@ -571,6 +664,9 @@ class ExcelTemplateEngine:
         ws.cell(88, chk_col, f"={sum_L}88-F99")
         ws.cell(102, sum_col, f"={last_m_L}102")
         ws.cell(102, chk_col, 0)
+        for r_bal in (109, 113, 117):
+            ws.cell(r_bal, sum_col, f"={last_m_L}{r_bal}")
+            ws.cell(r_bal, chk_col, 0)
 
         # 11) 01_총괄대시보드 C18의 본PF 초기기표 셀 참조(Q85 -> pf_L85) 동기화
         if '01_총괄대시보드' in wb.sheetnames:
@@ -653,13 +749,8 @@ class ExcelTemplateEngine:
         ws_cf['F57'] = int(round(float(inputs['trust_fee_eok']) * 100000))
         ws_cf['F75'] = int(round(float(inputs['contingency_eok']) * 100000))
 
-        # 본 PF 한도 및 금리/수수료
-        pf_limit_k = int(round(float(inputs['pf_limit_eok']) * 100000))
-        ws_cf['C69'] = pf_limit_k
-        ws_cf['C70'] = pf_limit_k
-        ws_cf['C85'] = pf_limit_k
+        # 본 PF 수수료율 (한도 및 가중평균 금리는 _rebuild_cashflow_sheet에서 트렌치 합계 수식으로 자동 연동)
         ws_cf['E69'] = float(inputs['pf_fee_pct']) / 100.0
-        ws_cf['E71'] = float(inputs['pf_interest_pct']) / 100.0
 
         # --- 동적 사업기간/중도금/잔금/수식 전체 재구축 ---
         self._rebuild_cashflow_sheet(wb, inputs, sch)
@@ -920,10 +1011,18 @@ class ExcelTemplateEngine:
         total_tax_k = preserv_tax_k + prop_tax_k + school_tax_k + traffic_tax_k + sewage_tax_k + infra_levy_k
 
         pf_months = max(1, sch['completion_m'] - sch['pf_m'] + 1)
-        pf_limit_k = round(float(inputs['pf_limit_eok']) * 100000)
+        senior_eok = float(inputs['pf_senior_eok'])
+        mezz_eok = float(inputs['pf_mezz_eok'])
+        junior_eok = float(inputs['pf_junior_eok'])
+        pf_limit_eok = senior_eok + mezz_eok + junior_eok
+        pf_limit_k = round(pf_limit_eok * 100000)
         pf_fee_k = round(pf_limit_k * (float(inputs['pf_fee_pct']) / 100.0))
         hug_pf_k = round(pf_limit_k * 0.0048 * (pf_months / 12.0))
-        pf_interest_k = round(pf_limit_k * 0.45 * (float(inputs['pf_interest_pct']) / 100.0) * (pf_months / 12.0))
+        # 트렌치별 가중평균 금리 반영 이자 추정 (후·중순위는 만기까지 유지, 선순위는 중간상환 반영)
+        senior_int_k = round(senior_eok * 100000 * 0.35 * (float(inputs['pf_senior_rate_pct']) / 100.0) * (pf_months / 12.0))
+        mezz_int_k = round(mezz_eok * 100000 * 0.90 * (float(inputs['pf_mezz_rate_pct']) / 100.0) * (pf_months / 12.0))
+        junior_int_k = round(junior_eok * 100000 * 0.95 * (float(inputs['pf_junior_rate_pct']) / 100.0) * (pf_months / 12.0))
+        pf_interest_k = senior_int_k + mezz_int_k + junior_int_k
         if str(inputs.get('mid_interest_type', '이자후불제')) == '이자후불제':
             mid_interest_k = 0
         else:
@@ -1030,7 +1129,7 @@ class ExcelTemplateEngine:
             min_m, min_v = min(excel_neg_months, key=lambda x: x[1])
             errors.append(f"원본 엑셀 재원 과부족 마이너스 감지: {len(excel_neg_months)}개 구간 (최저 {min_m}: {min_v:,.2f} 억원)")
 
-        pf_limit_eok = float(inputs['pf_limit_eok'])
+        pf_limit_eok = float(inputs['pf_senior_eok']) + float(inputs['pf_mezz_eok']) + float(inputs['pf_junior_eok'])
         total_cost_eok = kpis['총순사업비_억']
         total_rev_eok = kpis['총분양매출_억']
         est_equity_eok = 374.6
