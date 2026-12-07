@@ -157,6 +157,14 @@ st.markdown(
         color: #34D399;
         font-weight: 700;
     }
+    .excel-table td.rowspan-center {
+        vertical-align: middle !important;
+        text-align: center !important;
+        font-weight: 700;
+        color: #93C5FD !important;
+        background-color: #131F38 !important;
+        border-right: 1px solid #334155;
+    }
     .excel-table td.cell-danger {
         background-color: #5C1919 !important;
         color: #FCA5A5 !important;
@@ -172,15 +180,21 @@ st.markdown(
 _NUM_PATTERN = re.compile(r'^-?[\d,]+(?:\.\d+)?%?$')
 
 
-def render_pretty_excel_table(df, sheet_name=""):
-    """데이터프레임을 보고서 스타일의 예쁜 HTML 표로 렌더링 (제목 colspan 병합 + 왼쪽 열 틀고정)"""
+def render_pretty_excel_table(sheet_info, sheet_name=""):
+    """원본 엑셀의 실제 가로/세로 병합(colspan/rowspan)을 보존한 예쁜 보고서 HTML 표 렌더링"""
+    rows = sheet_info['rows']
+    merges = sheet_info['merges']
+    skip = sheet_info['skip']
+    num_cols = sheet_info['num_cols']
+    if not rows or num_cols == 0:
+        st.info("표시할 데이터가 없습니다.")
+        return
+
     is_cf_sheet = "03_사업수지" in sheet_name
-    num_cols = len(df.columns)
     last_col_idx = num_cols - 1
     rows_html = []
 
-    for r_idx, (_, row) in enumerate(df.iterrows()):
-        cells = [str(v) for v in row.tolist()]
+    for r_idx, cells in enumerate(rows):
         non_empty = [(i, c.strip()) for i, c in enumerate(cells) if c.strip()]
         joined = " ".join(c for _, c in non_empty)
 
@@ -199,10 +213,11 @@ def render_pretty_excel_table(df, sheet_name=""):
         elif any(k in [c.strip() for c in cells] for k in ["항목", "구분", "세부 비목 및 항목명", "비목 구분", "타입", "공기"]):
             row_cls = "row-header"
 
-        # 1개 셀에만 텍스트가 있는 제목·부제목·섹션 배너 행은 colspan으로 전체 병합
-        # -> 왼쪽 열 너비가 긴 제목 문구에 끌려 넓어지는 현상 완전 방지!
+        # 1개 셀에만 텍스트가 있는 제목·부제목·섹션 배너 행은 병합이 없더라도 전체 colspan
+        has_rowspan_in_row = any((r_idx, cc) in skip or merges.get((r_idx, cc), (1, 1))[0] > 1 for cc in range(num_cols))
         is_single_banner = (
-            len(non_empty) == 1
+            not has_rowspan_in_row
+            and len(non_empty) == 1
             and num_cols > 1
             and (row_cls in ("row-title", "row-subtitle", "row-section") or r_idx <= 1)
         )
@@ -217,9 +232,24 @@ def render_pretty_excel_table(df, sheet_name=""):
 
         is_deficit_row = "재원 과부족" in joined
         tds = []
-        for c_idx, val in enumerate(cells):
-            escaped = html.escape(val)
+        c_idx = 0
+        while c_idx < num_cols:
+            if (r_idx, c_idx) in skip:
+                c_idx += 1
+                continue
+
+            rs, cs = merges.get((r_idx, c_idx), (1, 1))
+            val = cells[c_idx]
             stripped = val.strip()
+
+            # 병합이 없지만 '■' 섹션 제목 뒤에 빈 셀이 연속되면 오른쪽 빈 셀까지 자연스럽게 colspan 확장
+            if rs == 1 and cs == 1 and stripped.startswith("■"):
+                extra_c = c_idx + 1
+                while extra_c < num_cols and not cells[extra_c].strip() and (r_idx, extra_c) not in skip and (r_idx, extra_c) not in merges:
+                    extra_c += 1
+                cs = extra_c - c_idx
+
+            escaped = html.escape(val).replace("\n", "<br>")
             is_num = bool(stripped and _NUM_PATTERN.match(stripped))
             is_formula_err = any(tok in stripped for tok in ('#REF!', '#DIV/0!', '#VALUE!', '#NAME?', '#N/A', '#NUM!'))
             is_neg_deficit = is_deficit_row and is_num and stripped.startswith('-')
@@ -229,20 +259,32 @@ def render_pretty_excel_table(df, sheet_name=""):
             )
 
             cls_list = ["num" if is_num else "txt"]
-            # 왼쪽 열 틀고정 적용
-            if is_cf_sheet:
-                if c_idx == 0:
-                    cls_list.append("sticky-col-1-narrow")
-                elif c_idx == 1:
-                    cls_list.append("sticky-col-2")
-            else:
-                if c_idx == 0:
-                    cls_list.append("sticky-col-1")
+            if rs > 1:
+                cls_list.append("rowspan-center")
+
+            # 왼쪽 열 틀고정 (가로 병합이 없는 일반 데이터 열에만 적용해 레이아웃 깨짐 방지)
+            if cs == 1:
+                if is_cf_sheet:
+                    if c_idx == 0:
+                        cls_list.append("sticky-col-1-narrow")
+                    elif c_idx == 1:
+                        cls_list.append("sticky-col-2")
+                else:
+                    if c_idx == 0:
+                        cls_list.append("sticky-col-1")
 
             if is_formula_err or is_neg_deficit or is_consistency_nonzero:
                 cls_list.append("cell-danger")
 
-            tds.append(f'<td class="{" ".join(cls_list)}">{escaped}</td>')
+            span_attrs = ""
+            if rs > 1:
+                span_attrs += f' rowspan="{rs}"'
+            if cs > 1:
+                span_attrs += f' colspan="{cs}"'
+
+            tds.append(f'<td{span_attrs} class="{" ".join(cls_list)}">{escaped}</td>')
+            c_idx += cs
+
         rows_html.append(f'<tr class="{row_cls}">{"".join(tds)}</tr>')
 
     table_html = (
@@ -260,8 +302,8 @@ def get_engine():
 
 
 @st.cache_data
-def load_preview_data(_version="v3"):
-    return get_engine().get_preview_data()
+def load_preview_data(_version="v4_merges"):
+    return get_engine().get_preview_sheets_with_merges()
 
 
 engine = get_engine()
@@ -504,6 +546,6 @@ tabs = st.tabs([f"📄 {name}" for name in sheet_names])
 
 for tab, name in zip(tabs, sheet_names):
     with tab:
-        df_sheet = sheets_data[name]
-        st.caption(f"시트명: `{name}` · 총 {len(df_sheet)}행 × {len(df_sheet.columns)}열")
-        render_pretty_excel_table(df_sheet, sheet_name=name)
+        sheet_info = sheets_data[name]
+        st.caption(f"시트명: `{name}` · 총 {len(sheet_info['rows'])}행 × {sheet_info['num_cols']}열")
+        render_pretty_excel_table(sheet_info, sheet_name=name)

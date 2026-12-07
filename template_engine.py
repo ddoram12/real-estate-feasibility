@@ -916,6 +916,87 @@ class ExcelTemplateEngine:
         wb.close()
         return sheets_data
 
+    def get_preview_sheets_with_merges(self):
+        """
+        원본 엑셀의 실제 병합 셀(colspan/rowspan) 정보를 100% 보존하여
+        HTML 테이블 렌더링용 데이터(rows, merges, skip, num_cols)를 반환
+        """
+        wb = openpyxl.load_workbook(self.template_path, data_only=True)
+        result = {}
+        for sheet_name in wb.sheetnames:
+            ws = wb[sheet_name]
+            max_r, max_c = ws.max_row, ws.max_column
+
+            # 실제 내용이 있는 행/열 범위 탐색 (외곽 빈 행/열만 제거, 내부 좌표 유지)
+            non_empty_rows = set()
+            non_empty_cols = set()
+            for r in range(1, max_r + 1):
+                for c in range(1, max_c + 1):
+                    v = ws.cell(r, c).value
+                    if v is not None and str(v).strip() != '':
+                        non_empty_rows.add(r)
+                        non_empty_cols.add(c)
+            if not non_empty_rows:
+                result[sheet_name] = {'rows': [], 'merges': {}, 'skip': set(), 'num_cols': 0}
+                continue
+
+            min_r, end_r = min(non_empty_rows), max(non_empty_rows)
+            min_c, end_c = min(non_empty_cols), max(non_empty_cols)
+
+            # 완전히 빈 중간 행은 제외하되, 병합 범위가 걸친 행은 유지
+            merge_covered_rows = set()
+            for mr in ws.merged_cells.ranges:
+                if mr.max_row >= min_r and mr.min_row <= end_r:
+                    for rr in range(max(min_r, mr.min_row), min(end_r, mr.max_row) + 1):
+                        merge_covered_rows.add(rr)
+
+            kept_rows = [r for r in range(min_r, end_r + 1) if r in non_empty_rows or r in merge_covered_rows]
+            kept_cols = list(range(min_c, end_c + 1))
+
+            row_map = {r: idx for idx, r in enumerate(kept_rows)}
+            col_map = {c: idx for idx, c in enumerate(kept_cols)}
+
+            # 병합 셀 매핑
+            merges = {}
+            skip = set()
+            for mr in ws.merged_cells.ranges:
+                r1 = max(min_r, mr.min_row)
+                r2 = min(end_r, mr.max_row)
+                c1 = max(min_c, mr.min_col)
+                c2 = min(end_c, mr.max_col)
+                if r1 not in row_map or c1 not in col_map:
+                    continue
+                mapped_r = [row_map[r] for r in range(r1, r2 + 1) if r in row_map]
+                mapped_c = [col_map[c] for c in range(c1, c2 + 1) if c in col_map]
+                if not mapped_r or not mapped_c:
+                    continue
+                top_r, top_c = mapped_r[0], mapped_c[0]
+                rs = mapped_r[-1] - top_r + 1
+                cs = mapped_c[-1] - top_c + 1
+                if rs > 1 or cs > 1:
+                    merges[(top_r, top_c)] = (rs, cs)
+                    for rr in range(top_r, top_r + rs):
+                        for cc in range(top_c, top_c + cs):
+                            if (rr, cc) != (top_r, top_c):
+                                skip.add((rr, cc))
+
+            rows_data = []
+            for r in kept_rows:
+                row_vals = []
+                for c in kept_cols:
+                    cell = ws.cell(r, c)
+                    row_vals.append(self._format_cell_value(cell.value, cell.number_format))
+                rows_data.append(row_vals)
+
+            result[sheet_name] = {
+                'rows': rows_data,
+                'merges': merges,
+                'skip': skip,
+                'num_cols': len(kept_cols),
+            }
+        wb.close()
+        return result
+
     def get_dashboard_metrics(self):
         wb = openpyxl.load_workbook(self.template_path, data_only=True)
         ws = wb['03_사업수지및CashFlow_통합']
