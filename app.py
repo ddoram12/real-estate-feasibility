@@ -207,22 +207,6 @@ if 'last_uploaded_sig' not in st.session_state:
     st.session_state['last_uploaded_sig'] = None
 if 'upload_logs' not in st.session_state:
     st.session_state['upload_logs'] = []
-if 'sb_mid_interest_type' not in st.session_state:
-    st.session_state['sb_mid_interest_type'] = st.session_state['w_mid_interest_type']
-if 'main_mid_interest_type' not in st.session_state:
-    st.session_state['main_mid_interest_type'] = st.session_state['w_mid_interest_type']
-
-
-def _sync_mid_from_sidebar():
-    val = st.session_state['sb_mid_interest_type']
-    st.session_state['w_mid_interest_type'] = val
-    st.session_state['main_mid_interest_type'] = val
-
-
-def _sync_mid_from_main():
-    val = st.session_state['main_mid_interest_type']
-    st.session_state['w_mid_interest_type'] = val
-    st.session_state['sb_mid_interest_type'] = val
 
 
 # ---------------------------------------------------------
@@ -365,9 +349,8 @@ with st.sidebar:
         st.selectbox(
             "💳 중도금 대출 방식",
             options=["자납", "이자후불제", "무이자"],
-            format_func=lambda x: {"자납": "자납 (대출 없음)", "이자후불제": "중도금 이자후불", "무이자": "중도금 무이자"}[x],
-            key="sb_mid_interest_type",
-            on_change=_sync_mid_from_sidebar,
+            format_func=lambda x: {"자납": "자납 (중도금 대출 없음)", "이자후불제": "중도금 이자후불 (선납 후 잔금 시 회수)", "무이자": "중도금 무이자 (사업자 전액 부담)"}[x],
+            key="w_mid_interest_type",
         )
         st.number_input("중도금 대출 비율 (%)", min_value=0.0, max_value=80.0, step=5.0, key="w_mid_loan_ratio_pct")
         st.number_input("중도금 대출 금리 (연 %)", min_value=1.0, max_value=12.0, step=0.25, format="%.2f", key="w_mid_loan_rate_pct")
@@ -389,43 +372,9 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# 대시보드 중도금 대출 방식 직접 선택 (자납 / 중도금 이자후불 / 중도금 무이자)
-mid_label_map = {
-    "자납": "자납 (중도금 대출 없음)",
-    "이자후불제": "중도금 이자후불 (선납 후 잔금 시 회수)",
-    "무이자": "중도금 무이자 (사업자 전액 부담)",
-}
-mid_col1, mid_col2 = st.columns([2.2, 1.8])
-with mid_col1:
-    selected_mid_type = st.radio(
-        "💳 중도금 대출 방식 선택",
-        options=["자납", "이자후불제", "무이자"],
-        format_func=lambda x: mid_label_map[x],
-        horizontal=True,
-        key="main_mid_interest_type",
-        on_change=_sync_mid_from_main,
-    )
-
-# 최신 선택값 반영
-user_inputs['mid_interest_type'] = selected_mid_type
-
 # 엑셀 바이너리 생성 & 실시간 KPI 계산
 report_bytes = engine.generate_report(user_inputs)
 realtime_kpis, _ = engine.calculate_realtime_summary(user_inputs)
-
-with mid_col2:
-    if selected_mid_type == "자납":
-        st.success("💳 **자납 적용**: 중도금 대출 없음 · 사업자 선납/부담 이자 `0.00 억원`")
-    elif selected_mid_type == "이자후불제":
-        st.info(
-            f"💳 **이자후불제 적용**: 공사 중 사업자 선납 약 `{realtime_kpis.get('중도금_선납이자_억', 0.0):,.2f} 억원` "
-            f"→ 준공/잔금 시 수분양자 회수 (최종 순부담 `0.00 억원`)"
-        )
-    else:
-        st.warning(
-            f"💳 **무이자 적용**: 중도금 이자 약 `{realtime_kpis.get('중도금_사업자부담_억', 0.0):,.2f} 억원` "
-            f"사업자 전액 부담 (총 순사업비 반영)"
-        )
 
 dl_col1, dl_col2 = st.columns([2.2, 1.8])
 with dl_col1:
