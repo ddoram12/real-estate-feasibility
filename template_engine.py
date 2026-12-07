@@ -679,8 +679,9 @@ class ExcelTemplateEngine:
             ws.cell(88, c, f"={L}84-{L}86")
 
             # 8) 중도금 대출 누적잔액 & 대납이자 & 준공월 상환회수 (R102~R104)
+            # 자납: 대출잔액 0 / 이자후불제: 선납 후 준공월 회수 / 무이자: 사업자 전액 부담
             if start_m <= m < comp_m:
-                ws.cell(102, c, f"=SUM(${first_L}$17:{L}17)+SUM(${first_L}$20:{L}20)")
+                ws.cell(102, c, f'=IF(02_건축개요및면적표!$C$41="자납", 0, SUM(${first_L}$17:{L}17)+SUM(${first_L}$20:{L}20))')
             else:
                 ws.cell(102, c, 0)
 
@@ -826,10 +827,11 @@ class ExcelTemplateEngine:
         ws_arch['J24'] = price_ot      # 84OB
         ws_arch['J25'] = price_retail  # 근린생활시설
 
-        # 중도금 대출 조건
-        ws_arch['C41'] = str(inputs.get('mid_interest_type', '이자후불제'))
-        ws_arch['E41'] = float(inputs['mid_loan_ratio_pct']) / 100.0
-        ws_arch['C42'] = float(inputs['mid_loan_rate_pct']) / 100.0
+        # 중도금 대출 조건 (자납 / 이자후불제 / 무이자)
+        mid_type = str(inputs.get('mid_interest_type', '이자후불제'))
+        ws_arch['C41'] = mid_type
+        ws_arch['E41'] = 0.0 if mid_type == '자납' else (float(inputs['mid_loan_ratio_pct']) / 100.0)
+        ws_arch['C42'] = 0.0 if mid_type == '자납' else (float(inputs['mid_loan_rate_pct']) / 100.0)
 
         # --- [03_사업수지및CashFlow_통합] 시트 고정 입력 셀 매핑 ---
         ws_cf = wb['03_사업수지및CashFlow_통합']
@@ -1132,13 +1134,20 @@ class ExcelTemplateEngine:
         mezz_int_k = round(mezz_eok * 100000 * 0.90 * (float(inputs['pf_mezz_rate_pct']) / 100.0) * (pf_months / 12.0))
         junior_int_k = round(junior_eok * 100000 * 0.95 * (float(inputs['pf_junior_rate_pct']) / 100.0) * (pf_months / 12.0))
         pf_interest_k = senior_int_k + mezz_int_k + junior_int_k
-        if str(inputs.get('mid_interest_type', '이자후불제')) == '이자후불제':
+        mid_type = str(inputs.get('mid_interest_type', '이자후불제'))
+        raw_mid_interest_k = round(
+            (rev_apt_k + rev_ot_k) * (float(inputs['mid_loan_ratio_pct']) / 100.0) * 0.5
+            * (float(inputs['mid_loan_rate_pct']) / 100.0) * (sch['const_months'] / 12.0)
+        )
+        if mid_type == '자납':
+            mid_prepay_k = 0
             mid_interest_k = 0
-        else:
-            mid_interest_k = round(
-                (rev_apt_k + rev_ot_k) * (float(inputs['mid_loan_ratio_pct']) / 100.0) * 0.5
-                * (float(inputs['mid_loan_rate_pct']) / 100.0) * (sch['const_months'] / 12.0)
-            )
+        elif mid_type == '이자후불제':
+            mid_prepay_k = raw_mid_interest_k  # 공사 중 선납 후 잔금 시 회수
+            mid_interest_k = 0
+        else:  # 무이자 (사업자 부담)
+            mid_prepay_k = raw_mid_interest_k
+            mid_interest_k = raw_mid_interest_k
         total_finance_k = pf_fee_k + hug_pf_k + pf_interest_k + mid_interest_k
 
         contingency_k = round(float(inputs['contingency_eok']) * 100000)
@@ -1154,6 +1163,9 @@ class ExcelTemplateEngine:
             '손익분기분양률_pct': round(bep_ratio * 100, 2),
             '실사용대지_평': round(net_land_py, 2),
             '총연면적_평': round(total_gfa_py, 2),
+            '중도금_선납이자_억': round(mid_prepay_k / 100000, 2),
+            '중도금_사업자부담_억': round(mid_interest_k / 100000, 2),
+            '중도금_방식': mid_type,
             'schedule': sch,
         }
         return kpis, pd.DataFrame()
