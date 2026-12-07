@@ -207,6 +207,22 @@ if 'last_uploaded_sig' not in st.session_state:
     st.session_state['last_uploaded_sig'] = None
 if 'upload_logs' not in st.session_state:
     st.session_state['upload_logs'] = []
+if 'sb_mid_interest_type' not in st.session_state:
+    st.session_state['sb_mid_interest_type'] = st.session_state['w_mid_interest_type']
+if 'main_mid_interest_type' not in st.session_state:
+    st.session_state['main_mid_interest_type'] = st.session_state['w_mid_interest_type']
+
+
+def _sync_mid_from_sidebar():
+    val = st.session_state['sb_mid_interest_type']
+    st.session_state['w_mid_interest_type'] = val
+    st.session_state['main_mid_interest_type'] = val
+
+
+def _sync_mid_from_main():
+    val = st.session_state['main_mid_interest_type']
+    st.session_state['w_mid_interest_type'] = val
+    st.session_state['sb_mid_interest_type'] = val
 
 
 # ---------------------------------------------------------
@@ -346,6 +362,13 @@ with st.sidebar:
 
         st.number_input("최초 기표 금액 (억, 0=자동)", min_value=0.0, step=10.0, key="w_pf_init_draw_eok")
         st.number_input("본 PF 금융수수료율 (%)", min_value=0.0, max_value=5.0, step=0.1, format="%.2f", key="w_pf_fee_pct")
+        st.selectbox(
+            "💳 중도금 대출 방식",
+            options=["자납", "이자후불제", "무이자"],
+            format_func=lambda x: {"자납": "자납 (대출 없음)", "이자후불제": "중도금 이자후불", "무이자": "중도금 무이자"}[x],
+            key="sb_mid_interest_type",
+            on_change=_sync_mid_from_sidebar,
+        )
         st.number_input("중도금 대출 비율 (%)", min_value=0.0, max_value=80.0, step=5.0, key="w_mid_loan_ratio_pct")
         st.number_input("중도금 대출 금리 (연 %)", min_value=1.0, max_value=12.0, step=0.25, format="%.2f", key="w_mid_loan_rate_pct")
 
@@ -379,7 +402,8 @@ with mid_col1:
         options=["자납", "이자후불제", "무이자"],
         format_func=lambda x: mid_label_map[x],
         horizontal=True,
-        key="w_mid_interest_type",
+        key="main_mid_interest_type",
+        on_change=_sync_mid_from_main,
     )
 
 # 최신 선택값 반영
