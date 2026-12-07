@@ -186,13 +186,12 @@ def render_pretty_excel_table(df, sheet_name=""):
     st.markdown(table_html, unsafe_allow_html=True)
 
 
-@st.cache_resource
 def get_engine():
     return ExcelTemplateEngine("부동산개발_사업성분석_보고서.xlsx")
 
 
 @st.cache_data
-def load_preview_data():
+def load_preview_data(_version="v3"):
     return get_engine().get_preview_data()
 
 
@@ -395,12 +394,12 @@ with mid_col2:
         st.success("💳 **자납 적용**: 중도금 대출 없음 · 사업자 선납/부담 이자 `0.00 억원`")
     elif selected_mid_type == "이자후불제":
         st.info(
-            f"💳 **이자후불제 적용**: 공사 중 사업자 선납 약 `{realtime_kpis['중도금_선납이자_억']:,.2f} 억원` "
+            f"💳 **이자후불제 적용**: 공사 중 사업자 선납 약 `{realtime_kpis.get('중도금_선납이자_억', 0.0):,.2f} 억원` "
             f"→ 준공/잔금 시 수분양자 회수 (최종 순부담 `0.00 억원`)"
         )
     else:
         st.warning(
-            f"💳 **무이자 적용**: 중도금 이자 약 `{realtime_kpis['중도금_사업자부담_억']:,.2f} 억원` "
+            f"💳 **무이자 적용**: 중도금 이자 약 `{realtime_kpis.get('중도금_사업자부담_억', 0.0):,.2f} 억원` "
             f"사업자 전액 부담 (총 순사업비 반영)"
         )
 
