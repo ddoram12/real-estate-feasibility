@@ -66,20 +66,22 @@ st.markdown(
     .excel-table {
         width: max-content;
         min-width: 100%;
-        border-collapse: collapse;
-        font-size: 0.86rem;
+        border-collapse: separate;
+        border-spacing: 0;
+        font-size: 0.85rem;
         line-height: 1.45;
         font-variant-numeric: tabular-nums;
     }
     .excel-table td {
-        padding: 8px 14px;
+        padding: 7px 12px;
         border-bottom: 1px solid #1E293B;
         border-right: 1px solid #162032;
         white-space: nowrap;
         color: #E2E8F0;
+        background-color: #0F172A;
     }
     .excel-table tr:hover td {
-        background-color: rgba(59, 130, 246, 0.12) !important;
+        background-color: #1A2942 !important;
     }
     .excel-table td.num {
         text-align: right;
@@ -89,13 +91,47 @@ st.markdown(
     .excel-table td.txt {
         text-align: left;
     }
+    /* 가장 왼쪽 열 틀고정 (스크롤 시 고정) */
+    .excel-table td.sticky-col-1 {
+        position: sticky;
+        left: 0;
+        z-index: 3;
+        box-shadow: 2px 0 6px rgba(0, 0, 0, 0.35);
+    }
+    .excel-table td.sticky-col-1-narrow {
+        position: sticky;
+        left: 0;
+        min-width: 52px;
+        max-width: 52px;
+        width: 52px;
+        text-align: center;
+        z-index: 3;
+    }
+    .excel-table td.sticky-col-2 {
+        position: sticky;
+        left: 52px;
+        z-index: 3;
+        box-shadow: 2px 0 6px rgba(0, 0, 0, 0.4);
+    }
+    /* 배너(제목/부제목) 행: 전체 열 병합 + 왼쪽 여백 깔끔 */
+    .excel-table td.banner-cell {
+        text-align: left;
+        white-space: nowrap;
+        overflow: visible;
+    }
     /* 행 유형별 하이라이트 */
     .excel-table tr.row-title td {
-        background: linear-gradient(90deg, #1E3A8A 0%, #172554 100%);
+        background: #1E3A8A;
         color: #FFFFFF;
         font-weight: 700;
         font-size: 0.94rem;
         border-bottom: 2px solid #3B82F6;
+    }
+    .excel-table tr.row-subtitle td {
+        background: #131F38;
+        color: #CBD5E1;
+        font-size: 0.82rem;
+        border-bottom: 1px solid #334155;
     }
     .excel-table tr.row-header td {
         background-color: #1E293B;
@@ -122,7 +158,7 @@ st.markdown(
         font-weight: 700;
     }
     .excel-table td.cell-danger {
-        background-color: rgba(220, 38, 38, 0.28) !important;
+        background-color: #5C1919 !important;
         color: #FCA5A5 !important;
         font-weight: 700;
         border: 1px solid #EF4444;
@@ -137,26 +173,47 @@ _NUM_PATTERN = re.compile(r'^-?[\d,]+(?:\.\d+)?%?$')
 
 
 def render_pretty_excel_table(df, sheet_name=""):
-    """데이터프레임을 보고서 스타일의 예쁜 HTML 표로 렌더링 (상하·좌우 스크롤 지원)"""
+    """데이터프레임을 보고서 스타일의 예쁜 HTML 표로 렌더링 (제목 colspan 병합 + 왼쪽 열 틀고정)"""
     is_cf_sheet = "03_사업수지" in sheet_name
-    last_col_idx = len(df.columns) - 1
+    num_cols = len(df.columns)
+    last_col_idx = num_cols - 1
     rows_html = []
-    for _, row in df.iterrows():
+
+    for r_idx, (_, row) in enumerate(df.iterrows()):
         cells = [str(v) for v in row.tolist()]
-        joined = " ".join(c for c in cells if c)
+        non_empty = [(i, c.strip()) for i, c in enumerate(cells) if c.strip()]
+        joined = " ".join(c for _, c in non_empty)
 
         # 행 성격 판별
         row_cls = ""
         if "■" in joined:
             row_cls = "row-title"
+        elif r_idx == 1 and len(non_empty) == 1:
+            row_cls = "row-subtitle"
         elif any(k in joined for k in ["★", "세전 당기순이익", "총 사업비 합계", "총 분양매출 합계"]):
             row_cls = "row-highlight"
         elif any(k in joined for k in ["소계", "합계"]):
             row_cls = "row-subtotal"
-        elif any(joined.strip().startswith(p) for p in ["Ⅰ.", "Ⅱ.", "Ⅲ.", "Ⅳ.", "Ⅴ.", "1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. "]):
+        elif any(joined.strip().startswith(p) for p in ["Ⅰ.", "Ⅱ.", "Ⅲ.", "Ⅳ.", "Ⅴ.", "Ⅵ.", "1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. "]):
             row_cls = "row-section"
-        elif any(k in cells for k in ["항목", "구분", "세부 비목 및 항목명", "비목 구분", "타입"]):
+        elif any(k in [c.strip() for c in cells] for k in ["항목", "구분", "세부 비목 및 항목명", "비목 구분", "타입", "공기"]):
             row_cls = "row-header"
+
+        # 1개 셀에만 텍스트가 있는 제목·부제목·섹션 배너 행은 colspan으로 전체 병합
+        # -> 왼쪽 열 너비가 긴 제목 문구에 끌려 넓어지는 현상 완전 방지!
+        is_single_banner = (
+            len(non_empty) == 1
+            and num_cols > 1
+            and (row_cls in ("row-title", "row-subtitle", "row-section") or r_idx <= 1)
+        )
+        if is_single_banner:
+            banner_txt = html.escape(non_empty[0][1])
+            rows_html.append(
+                f'<tr class="{row_cls}">'
+                f'<td colspan="{num_cols}" class="banner-cell">{banner_txt}</td>'
+                f'</tr>'
+            )
+            continue
 
         is_deficit_row = "재원 과부족" in joined
         tds = []
@@ -170,10 +227,22 @@ def render_pretty_excel_table(df, sheet_name=""):
                 is_cf_sheet and c_idx == last_col_idx and row_cls != "row-header"
                 and is_num and stripped.replace(',', '').rstrip('%') not in ('0', '0.00', '-0', '-0.00')
             )
-            cls = "num" if is_num else "txt"
+
+            cls_list = ["num" if is_num else "txt"]
+            # 왼쪽 열 틀고정 적용
+            if is_cf_sheet:
+                if c_idx == 0:
+                    cls_list.append("sticky-col-1-narrow")
+                elif c_idx == 1:
+                    cls_list.append("sticky-col-2")
+            else:
+                if c_idx == 0:
+                    cls_list.append("sticky-col-1")
+
             if is_formula_err or is_neg_deficit or is_consistency_nonzero:
-                cls += " cell-danger"
-            tds.append(f'<td class="{cls}">{escaped}</td>')
+                cls_list.append("cell-danger")
+
+            tds.append(f'<td class="{" ".join(cls_list)}">{escaped}</td>')
         rows_html.append(f'<tr class="{row_cls}">{"".join(tds)}</tr>')
 
     table_html = (
