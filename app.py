@@ -302,7 +302,7 @@ def get_engine():
 
 
 @st.cache_data
-def load_preview_data(_version="v4_merges"):
+def load_preview_data(_version="v5_new_base"):
     return get_engine().get_preview_sheets_with_merges()
 
 
